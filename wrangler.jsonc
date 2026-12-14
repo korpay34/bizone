@@ -6,6 +6,13 @@
   "workers_dev": true,
   "keep_vars": true,
   "triggers": { "crons": ["*/5 * * * *"] },
+  "send_email": [
+    {
+      "name": "CONSULT_MAIL",
+      "destination_address": "tndusdl0128@bizone.co.kr",
+      "allowed_sender_addresses": ["consult@notify.bizone.co.kr"]
+    }
+  ],
   "vars": {
     "CHATBOT_URL": "https://bizone-chatbot.pages.dev"
   },
