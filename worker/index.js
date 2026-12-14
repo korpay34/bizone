@@ -4,7 +4,16 @@ const SESSION_MAX_AGE = 60 * 60 * 8;
 const LOGIN_WINDOW_SECONDS = 60 * 15;
 const MAX_LOGIN_FAILURES = 5;
 
-export default { async fetch(request, env, ctx) { try { return withNaverTracking(withChatbot(await route(request, env, ctx), request, env), request); } catch (error) { console.error(error); if(new URL(request.url).pathname.startsWith("/api/"))return json({error:"저장하지 못했습니다. 잠시 후 다시 시도해주세요."},500); return html(pageShell("오류",`<section class="resource-shell"><div class="admin-message"><h2>요청을 처리하지 못했습니다.</h2><p>잠시 후 다시 시도해주세요.</p><a href="/support/?tab=resources">자료실로 돌아가기</a></div></section>`),500); } } };
+export default {
+  async scheduled(event,env){
+    if(event.cron!=="*/5 * * * *")return;
+    const db=env.DB;
+    await prepareConsultations(db);
+    if(await mailPause(db)>Date.now())return;
+    const next=await db.prepare("SELECT id FROM bizone_consultations WHERE done=0 AND (mail='발송 대기' OR (mail='요청 실패 (HTTP 429)' AND attempts<4 AND attempted<=?)) ORDER BY id LIMIT 1").bind(Date.now()-900000).first();
+    if(next)await sendConsultation(db,next.id,true);
+  },
+  async fetch(request, env, ctx) { try { return withNaverTracking(withChatbot(await route(request, env, ctx), request, env), request); } catch (error) { console.error(error); if(new URL(request.url).pathname.startsWith("/api/"))return json({error:"저장하지 못했습니다. 잠시 후 다시 시도해주세요."},500); return html(pageShell("오류",`<section class="resource-shell"><div class="admin-message"><h2>요청을 처리하지 못했습니다.</h2><p>잠시 후 다시 시도해주세요.</p><a href="/support/?tab=resources">자료실로 돌아가기</a></div></section>`),500); } } };
 
 async function route(request, env, ctx) {
   const url = new URL(request.url), path = url.pathname, method = request.method.toUpperCase();
@@ -403,7 +412,12 @@ function escapeHtml(value){return String(value??"").replace(/[&<>\"']/g,c=>({"&"
 
 
 const consultationFields = ['문의유형','상호','성명','연락처','업종','시도','시군구','상담내용'];
+async function mailPause(db){
+  const pause=await db.prepare('SELECT until_ms FROM consultation_mail_pause WHERE id=1').first();
+  return pause?.until_ms||0;
+}
 async function prepareConsultations(db){
+  await db.prepare('CREATE TABLE IF NOT EXISTS consultation_mail_pause(id INTEGER PRIMARY KEY,until_ms INTEGER NOT NULL)').run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS bizone_consultations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE NOT NULL,
     created TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
@@ -435,9 +449,11 @@ async function receiveConsultation(request,env,ctx){
   if(ctx?.waitUntil)ctx.waitUntil(task);else await task;
   return json({ok:true,id:row.id});
 }
-async function sendConsultation(db,id){
+async function sendConsultation(db,id,automatic=false){
+  if(await mailPause(db)>Date.now())return false;
+  const guard=automatic?" AND done=0 AND (mail='발송 대기' OR (mail='요청 실패 (HTTP 429)' AND attempts<4))":"";
   const now=Date.now();
-  const item=await db.prepare("UPDATE bizone_consultations SET mail='발송 중',attempted=?,attempts=attempts+1 WHERE id=? AND attempted<? RETURNING payload,channel,attempts").bind(now,id,now-30000).first();
+  const item=await db.prepare("UPDATE bizone_consultations SET mail='발송 중',attempted=?,attempts=attempts+1 WHERE id=? AND attempted<? "+guard+" RETURNING payload,channel,attempts").bind(now,id,now-30000).first();
   if(!item)return false;
   const origin='https://www.bizone.co.kr';
   const data=new FormData();
@@ -452,7 +468,14 @@ async function sendConsultation(db,id){
       body:data,signal:AbortSignal.timeout(12000),redirect:'manual'
     });
     const result=await response.json().catch(()=>null);
-    if(response.ok && [true,'true'].includes(result?.success))state='발송 요청 승인';
+    if(response.status===429){
+      const hint=response.headers?.get('Retry-After')?.trim()||'';
+      const time=Date.now();
+      const suggested=/^\d+$/.test(hint)?time+Number(hint)*1000:Date.parse(hint);
+      const until=Math.max(time+900000*2**Math.min(item.attempts-1,2),Number.isSafeInteger(suggested)?suggested:0);
+      state='요청 실패 (HTTP 429)';
+      await db.prepare('INSERT INTO consultation_mail_pause(id,until_ms) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)').bind(until).run();
+    }else if(response.ok && [true,'true'].includes(result?.success))state='발송 요청 승인';
     else if(/activat|confirm your email|verify your email/i.test(result?.message||''))state='인증 필요';
     else state='요청 실패 (HTTP '+response.status+')';
   }catch{}
@@ -482,15 +505,19 @@ async function consultationAdmin(request,env,url){
   const pending=url.searchParams.get('pending')==='1', base='?pending='+Number(pending)+'&page=';
   const counts=await db.prepare('SELECT count(*) total,count(*)-coalesce(sum(done),0) pending FROM bizone_consultations').first();
   const {results}=await db.prepare('SELECT * FROM bizone_consultations '+(pending?'WHERE done=0 ':'')+'ORDER BY id DESC LIMIT 25 OFFSET ?').bind((page-1)*25).all();
+  const pause=await mailPause(db);
+  const paused=pause>Date.now();
   const rows=results.map(row=>{
     const v=JSON.parse(row.payload),e=escapeHtml;
-    const mail=row.mail==='발송 중'&&Date.now()-row.attempted>30000?'응답 미확인':row.mail;
+    const limited=row.mail==='요청 실패 (HTTP 429)';
+    const queued=!row.done&&(row.mail==='발송 대기'||(limited&&row.attempts<4));
+    const mail=limited?'발송 제한 (HTTP 429)':row.mail==='발송 중'&&Date.now()-row.attempted>30000?'응답 미확인':row.mail;
     return `<article class="lead"><div><b class="${row.done?'closed':'new'}">${row.done?'처리완료':'미확인'}</b> #${row.id} · ${row.created} · ${e(row.channel)} · ${e(v.문의유형)}</div>
       <h2>${e(v.상호)} · ${e(v.성명)} · ${e(v.연락처)}</h2>
       <div>${e(v.시도)} ${e(v.시군구)} · ${e(v.업종)}</div><p>${e(v.상담내용)}</p>
       <form method="post" action="${base}${page}"><input type="hidden" name="id" value="${row.id}">
-      <span class="${mail==='발송 요청 승인'?'closed':'warn'}">메일 ${e(mail)} · ${row.attempts}회</span>
-      <button name="action" value="resend" onclick="return confirm('메일을 다시 발송할까요?')">메일 재발송</button>
+      <span class="${mail==='발송 요청 승인'?'closed':'warn'}">메일 ${e(mail)} · ${row.attempts}회${queued?' · 자동 발송 대기':limited&&!row.done?' · 자동 재시도 종료':''}</span>
+      <button ${paused?'disabled':''} name="action" value="resend" onclick="return confirm('메일을 다시 발송할까요?')">메일 재발송</button>
       <button class="primary" name="action" value="${row.done?'open':'done'}">${row.done?'미확인으로 변경':'처리완료'}</button>
       ${row.done?'<button name="action" value="delete" onclick="return confirm(\'이 상담 기록을 영구 삭제할까요?\')">삭제</button>':''}</form></article>`;
   }).join('');
@@ -502,7 +529,8 @@ async function consultationAdmin(request,env,url){
   .leads .primary{background:#135acb;color:white}.lead .new{color:#135acb}.lead .closed{color:#17714e}.lead .warn{color:#b33118}</style>
   <h1>상담신청 관리</h1><p>한국시간 기준 · 발송 요청 승인은 메일 서비스가 요청을 받은 상태입니다. 실제 수신 여부는 메일함에서 확인하세요.</p>
   <a href="?" class="${pending?'':'primary'}">전체 ${counts.total}</a> <a href="?pending=1" class="${pending?'primary':''}">미확인 ${counts.pending}</a>
-  ${notice==='wait'?'<p>재발송은 30초 후 다시 시도해 주세요.</p>':notice==='sent'?'<p>재발송을 시도했습니다. 해당 건의 메일 상태를 확인하세요.</p>':''}
+  ${paused?'<p style="color:#ad3815">메일 발송 제한 적용 중 · '+new Date(pause+32400000).toISOString().slice(0,19).replace('T',' ')+' 이후 순차 발송합니다. 상담 내역은 정상 저장됩니다.</p>':''}
+  ${!paused&&notice==='wait'?'<p>재발송은 30초 후 다시 시도해 주세요.</p>':notice==='sent'?'<p>재발송을 시도했습니다. 해당 건의 메일 상태를 확인하세요.</p>':''}
   ${rows||'<p>표시할 상담이 없습니다.</p>'}<footer>${page>1?'<a href="'+base+(page-1)+'">이전</a>':''}${page} 페이지 ${page*25<(pending?counts.pending:counts.total)?'<a href="'+base+(page+1)+'">다음</a>':''}</footer></main>`;
   return html(adminShell('상담신청 관리',body));
 }
