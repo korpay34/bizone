@@ -50,14 +50,19 @@
     submit.disabled=true;submit.textContent='전송 중…';status.textContent='';status.className='consult-status';
     try{
       const response=await fetch('https://formsubmit.co/ajax/tndusdl0128@bizone.co.kr',{method:'POST',headers:{Accept:'application/json'},body:new FormData(form)});
-      if(!response.ok)throw new Error('Request failed');
-      const result=await response.json();
-      if(result.success!==true && result.success!=='true')throw new Error('Submission not accepted');
+      const result=await response.json().catch(()=>null);
+      if(!response.ok || !(result?.success===true || result?.success==='true')){
+        const reason=String(result?.message||'');
+        const code=/activat|confirm your email|verify your email/i.test(reason)?'인증 대기':
+          response.status===429?'요청 한도':!response.ok?'HTTP '+response.status:
+          !result?'응답 형식':/captcha/i.test(reason)?'자동입력 검사':'접수 거절';
+        throw Object.assign(new Error('Inquiry unconfirmed'),{inquiryCode:code});
+      }
       // Count only accepted inquiries; tracking failure must not turn a successful submission into an error.
       try { window.wcs?.trans?.({type:'lead'}); } catch (trackingError) { console.warn('Naver lead tracking failed',trackingError); }
       form.reset();district.replaceChildren(new Option('시·군·구 선택',''));district.disabled=true;
       status.className='consult-status success';status.textContent='상담신청이 접수되었습니다. 담당자가 확인 후 연락드리겠습니다.';
-    }catch(error){status.className='consult-status error';status.textContent='전송하지 못했습니다. 잠시 후 다시 시도해주세요.'}
+    }catch(error){status.className='consult-status error';status.textContent='상담 접수를 확인하지 못했습니다. ('+(error.inquiryCode||'연결 오류')+') 입력 내용은 창을 닫기 전에 복사해 주세요.'}
     finally{submit.disabled=false;submit.textContent='상담신청 →'}
   });
 })();
