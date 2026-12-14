@@ -9,9 +9,9 @@ export default {
     if(event.cron!=="*/5 * * * *")return;
     const db=env.DB;
     await prepareConsultations(db);
-    if(await mailPause(db)>Date.now())return;
-    const next=await db.prepare("SELECT id FROM bizone_consultations WHERE done=0 AND (mail='발송 대기' OR (mail='요청 실패 (HTTP 429)' AND attempts<4 AND attempted<=?)) ORDER BY id LIMIT 1").bind(Date.now()-900000).first();
-    if(next)await sendConsultation(db,next.id,true);
+    if(!env.CONSULT_MAIL || await mailPause(db)>Date.now())return;
+    const next=await db.prepare("SELECT id FROM bizone_consultations WHERE done=0 AND (mail IN ('발송 대기','요청 실패 (HTTP 429)') OR (mail='Cloudflare 발송 제한' AND attempts<4 AND attempted<=?)) ORDER BY id LIMIT 1").bind(Date.now()-900000).first();
+    if(next)await sendConsultation(env,next.id,true);
   },
   async fetch(request, env, ctx) { try { return withNaverTracking(withChatbot(await route(request, env, ctx), request, env), request); } catch (error) { console.error(error); if(new URL(request.url).pathname.startsWith("/api/"))return json({error:"저장하지 못했습니다. 잠시 후 다시 시도해주세요."},500); return html(pageShell("오류",`<section class="resource-shell"><div class="admin-message"><h2>요청을 처리하지 못했습니다.</h2><p>잠시 후 다시 시도해주세요.</p><a href="/support/?tab=resources">자료실로 돌아가기</a></div></section>`),500); } } };
 
@@ -407,17 +407,17 @@ function noticeAdminScript(){return `const items=window.__NOTICES__,list=documen
 
 function inquiryAdminScript(){return `const items=window.__INQUIRIES__,list=document.querySelector('#inquiry-admin-list'),dialog=document.querySelector('#answer-editor'),form=document.querySelector('#answer-form'),status=document.querySelector('#answer-status');function esc(v){return String(v??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]))}function render(){list.innerHTML=items.length?items.map(x=>\`<tr><td>\${x.id}</td><td>\${esc(x.title)}</td><td>\${esc(x.author)}</td><td>\${String(x.created_at).slice(0,10)}</td><td><span class="admin-answer-state \${x.answer?'done':'waiting'}">\${x.answer?'답변완료':'답변대기'}</span></td><td><span class="admin-inquiry-actions"><button data-answer="\${x.id}">수정</button><button class="delete" data-delete="\${x.id}">삭제</button></span></td></tr>\`).join(''):'<tr><td colspan="6" style="padding:70px;text-align:center;color:#8490a2">등록된 문의글이 없습니다.</td></tr>'}function openEditor(item){form.reset();form.elements.namedItem('id').value=item.id;form.answer_author.value=item.answer_author||'고객지원팀';form.answer.value=item.answer||'';document.querySelector('#answer-category').textContent=item.category;document.querySelector('#answer-title').textContent=item.title;document.querySelector('#answer-content').textContent=item.content;status.textContent='';dialog.showModal()}list.onclick=async e=>{const answer=e.target.dataset.answer;if(answer)openEditor(items.find(x=>String(x.id)===answer));const del=e.target.dataset.delete;if(del&&confirm('이 문의글을 삭제할까요?')){const r=await fetch('/api/admin/inquiries/'+del,{method:'DELETE'}),d=await r.json();if(!r.ok)return alert(d.error);location.reload()}};document.querySelector('#answer-close').onclick=()=>dialog.close();document.querySelector('#answer-cancel').onclick=()=>dialog.close();form.onsubmit=async e=>{e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;status.textContent='저장 중입니다...';try{const r=await fetch('/api/admin/inquiries/'+form.elements.namedItem('id').value,{method:'POST',body:new FormData(form)}),d=await r.json();if(!r.ok)throw new Error(d.error||'저장하지 못했습니다.');location.reload()}catch(err){status.textContent=err.message;button.disabled=false}};render();`}
 
-function escapeHtml(value){return String(value??"").replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])} function formatDate(value){return String(value||"").slice(0,10).replaceAll("-",".")} function formatDateTime(value){const raw=String(value||"");return{date:raw.slice(0,10),time:raw.slice(11,19)||"00:00:00"}} function formatBytes(value){const n=Number(value||0);return n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:`${(n/1048576).toFixed(1)} MB`} function mime(path){const ext=path.split(".").pop().toLowerCase();return({html:"text/html; charset=utf-8",css:"text/css; charset=utf-8",js:"text/javascript; charset=utf-8",svg:"image/svg+xml",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",pdf:"application/pdf",zip:"application/zip",doc:"application/msword",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xls:"application/vnd.ms-excel",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",ppt:"application/vnd.ms-powerpoint",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation"})[ext]||"application/octet-stream"} function html(body,status=200){return new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","content-security-policy":`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'${body.includes("/customer-center.css")?" https://fonts.googleapis.com":""}; font-src 'self'${body.includes("/customer-center.css")?" https://fonts.gstatic.com":""}; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com${body.includes("/support-consultation.js")?" https://formsubmit.co":""}; form-action 'self'; frame-ancestors 'self'; base-uri 'self'`}})} function json(body,status=200){return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}})}
+function escapeHtml(value){return String(value??"").replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])} function formatDate(value){return String(value||"").slice(0,10).replaceAll("-",".")} function formatDateTime(value){const raw=String(value||"");return{date:raw.slice(0,10),time:raw.slice(11,19)||"00:00:00"}} function formatBytes(value){const n=Number(value||0);return n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:`${(n/1048576).toFixed(1)} MB`} function mime(path){const ext=path.split(".").pop().toLowerCase();return({html:"text/html; charset=utf-8",css:"text/css; charset=utf-8",js:"text/javascript; charset=utf-8",svg:"image/svg+xml",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",pdf:"application/pdf",zip:"application/zip",doc:"application/msword",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xls:"application/vnd.ms-excel",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",ppt:"application/vnd.ms-powerpoint",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation"})[ext]||"application/octet-stream"} function html(body,status=200){return new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","content-security-policy":`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'${body.includes("/customer-center.css")?" https://fonts.googleapis.com":""}; font-src 'self'${body.includes("/customer-center.css")?" https://fonts.gstatic.com":""}; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'self'; base-uri 'self'`}})} function json(body,status=200){return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}})}
 
 
 
 const consultationFields = ['문의유형','상호','성명','연락처','업종','시도','시군구','상담내용'];
 async function mailPause(db){
-  const pause=await db.prepare('SELECT until_ms FROM consultation_mail_pause WHERE id=1').first();
+  const pause=await db.prepare('SELECT until_ms FROM consultation_cf_pause WHERE id=1').first();
   return pause?.until_ms||0;
 }
 async function prepareConsultations(db){
-  await db.prepare('CREATE TABLE IF NOT EXISTS consultation_mail_pause(id INTEGER PRIMARY KEY,until_ms INTEGER NOT NULL)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS consultation_cf_pause(id INTEGER PRIMARY KEY,until_ms INTEGER NOT NULL)').run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS bizone_consultations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE NOT NULL,
     created TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
@@ -445,40 +445,41 @@ async function receiveConsultation(request,env,ctx){
     const saved=await db.prepare('SELECT id FROM bizone_consultations WHERE token=? AND payload=? AND channel=?').bind(token,payload,channel).first();
     return saved?json({ok:true,id:saved.id,duplicate:true}):json({error:'접수번호가 중복되었습니다. 다시 시도해 주세요.'},409);
   }
-  const task=sendConsultation(db,row.id).catch(()=>console.error('Consultation mail status unavailable',row.id));
+  const task=sendConsultation(env,row.id).catch(()=>console.error('Consultation mail status unavailable',row.id));
   if(ctx?.waitUntil)ctx.waitUntil(task);else await task;
   return json({ok:true,id:row.id});
 }
-async function sendConsultation(db,id,automatic=false){
+async function sendConsultation(env,id,automatic=false){
+  const db=env.DB;
+  if(!env.CONSULT_MAIL)return false;
   if(await mailPause(db)>Date.now())return false;
-  const guard=automatic?" AND done=0 AND (mail='발송 대기' OR (mail='요청 실패 (HTTP 429)' AND attempts<4))":"";
+  const guard=automatic?" AND done=0 AND (mail IN ('발송 대기','요청 실패 (HTTP 429)') OR (mail='Cloudflare 발송 제한' AND attempts<4))":"";
   const now=Date.now();
   const item=await db.prepare("UPDATE bizone_consultations SET mail='발송 중',attempted=?,attempts=attempts+1 WHERE id=? AND attempted<? "+guard+" RETURNING payload,channel,attempts").bind(now,id,now-30000).first();
   if(!item)return false;
-  const origin='https://www.bizone.co.kr';
-  const data=new FormData();
-  data.set('_subject','[BIZONE] 홈페이지 상담신청 #'+id);
-  data.set('_template','table');
-  data.set('접수경로',item.channel);
-  for(const [key,value] of Object.entries(JSON.parse(item.payload)))data.set(key,value);
-  let state='응답 미확인';
+  let state='Cloudflare 응답 미확인';
   try{
-    const response=await fetch('https://formsubmit.co/ajax/tndusdl0128@bizone.co.kr',{
-      method:'POST',headers:{Accept:'application/json',Origin:origin,Referer:origin+'/'},
-      body:data,signal:AbortSignal.timeout(12000),redirect:'manual'
+    const fields=JSON.parse(item.payload);
+    const lines=consultationFields.map(key=>key+'  '+fields[key]);
+    const receipt=await env.CONSULT_MAIL.send({
+      from:'consult@notify.bizone.co.kr',
+      to:'tndusdl0128@bizone.co.kr',
+      subject:'[BIZONE] 홈페이지 상담신청 #'+id,
+      text:['홈페이지 상담신청 #'+id,'접수경로  '+item.channel,...lines,'','관리자 페이지','https://www.bizone.co.kr/admin/consultations/'].join('\n')
     });
-    const result=await response.json().catch(()=>null);
-    if(response.status===429){
-      const hint=response.headers?.get('Retry-After')?.trim()||'';
-      const time=Date.now();
-      const suggested=/^\d+$/.test(hint)?time+Number(hint)*1000:Date.parse(hint);
-      const until=Math.max(time+900000*2**Math.min(item.attempts-1,2),Number.isSafeInteger(suggested)?suggested:0);
-      state='요청 실패 (HTTP 429)';
-      await db.prepare('INSERT INTO consultation_mail_pause(id,until_ms) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)').bind(until).run();
-    }else if(response.ok && [true,'true'].includes(result?.success))state='발송 요청 승인';
-    else if(/activat|confirm your email|verify your email/i.test(result?.message||''))state='인증 필요';
-    else state='요청 실패 (HTTP '+response.status+')';
-  }catch{}
+    if(receipt?.messageId)state='Cloudflare 요청 승인 · '+String(receipt.messageId).slice(0,160);
+  }catch(error){
+    const code=String(error?.code||'');
+    if(code==='E_RATE_LIMIT_EXCEEDED'){
+      state='Cloudflare 발송 제한';
+      const until=Date.now()+900000*2**Math.min(item.attempts-1,2);
+      await db.prepare('INSERT INTO consultation_cf_pause(id,until_ms) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)').bind(until).run();
+    }else if(/^E_[A-Z_]{1,60}$/.test(code)){
+      const description=/^E_(SENDER_DOMAIN|EMAIL_SENDING_NOT_READY)/.test(code)?'발신 도메인 설정 확인':
+        /^E_RECIPIENT_(NOT_ALLOWED|PLAN_RESTRICTED)$/.test(code)?'수신 주소 인증 확인':'발송 실패';
+      state=description+' · '+code;
+    }
+  }
   await db.prepare('UPDATE bizone_consultations SET mail=? WHERE id=? AND attempts=?').bind(state,id,item.attempts).run();
   return true;
 }
@@ -490,7 +491,7 @@ async function consultationAdmin(request,env,url){
     if(!Number.isSafeInteger(id)||id<1)return json({error:'잘못된 번호'},400);
     await prepareConsultations(db);
     if(action==='resend'){
-      url.searchParams.set('notice',await sendConsultation(db,id)?'sent':'wait');
+      url.searchParams.set('notice',await sendConsultation(env,id)?'sent':'wait');
     }else if(action==='done'||action==='open'){
       await db.prepare('UPDATE bizone_consultations SET done=? WHERE id=?').bind(action==='done'?1:0,id).run();
     }else if(action==='delete'){
@@ -509,15 +510,15 @@ async function consultationAdmin(request,env,url){
   const paused=pause>Date.now();
   const rows=results.map(row=>{
     const v=JSON.parse(row.payload),e=escapeHtml;
-    const limited=row.mail==='요청 실패 (HTTP 429)';
-    const queued=!row.done&&(row.mail==='발송 대기'||(limited&&row.attempts<4));
-    const mail=limited?'발송 제한 (HTTP 429)':row.mail==='발송 중'&&Date.now()-row.attempted>30000?'응답 미확인':row.mail;
+    const limited=row.mail==='Cloudflare 발송 제한';
+    const queued=!row.done&&(['발송 대기','요청 실패 (HTTP 429)'].includes(row.mail)||(limited&&row.attempts<4));
+    const mail=row.mail==='요청 실패 (HTTP 429)'?'이전 서비스 발송 제한':row.mail==='발송 중'&&Date.now()-row.attempted>30000?'응답 미확인':row.mail;
     return `<article class="lead"><div><b class="${row.done?'closed':'new'}">${row.done?'처리완료':'미확인'}</b> #${row.id} · ${row.created} · ${e(row.channel)} · ${e(v.문의유형)}</div>
       <h2>${e(v.상호)} · ${e(v.성명)} · ${e(v.연락처)}</h2>
       <div>${e(v.시도)} ${e(v.시군구)} · ${e(v.업종)}</div><p>${e(v.상담내용)}</p>
       <form method="post" action="${base}${page}"><input type="hidden" name="id" value="${row.id}">
-      <span class="${mail==='발송 요청 승인'?'closed':'warn'}">메일 ${e(mail)} · ${row.attempts}회${queued?' · 자동 발송 대기':limited&&!row.done?' · 자동 재시도 종료':''}</span>
-      <button ${paused?'disabled':''} name="action" value="resend" onclick="return confirm('메일을 다시 발송할까요?')">메일 재발송</button>
+      <span class="${mail.includes('요청 승인')?'closed':'warn'}">메일 ${e(mail)} · ${row.attempts}회${queued?' · 자동 발송 대기':limited&&!row.done?' · 자동 재시도 종료':''}</span>
+      <button ${paused||!env.CONSULT_MAIL?'disabled':''} name="action" value="resend" onclick="return confirm('메일을 다시 발송할까요?')">메일 재발송</button>
       <button class="primary" name="action" value="${row.done?'open':'done'}">${row.done?'미확인으로 변경':'처리완료'}</button>
       ${row.done?'<button name="action" value="delete" onclick="return confirm(\'이 상담 기록을 영구 삭제할까요?\')">삭제</button>':''}</form></article>`;
   }).join('');
@@ -529,6 +530,7 @@ async function consultationAdmin(request,env,url){
   .leads .primary{background:#135acb;color:white}.lead .new{color:#135acb}.lead .closed{color:#17714e}.lead .warn{color:#b33118}</style>
   <h1>상담신청 관리</h1><p>한국시간 기준 · 발송 요청 승인은 메일 서비스가 요청을 받은 상태입니다. 실제 수신 여부는 메일함에서 확인하세요.</p>
   <a href="?" class="${pending?'':'primary'}">전체 ${counts.total}</a> <a href="?pending=1" class="${pending?'primary':''}">미확인 ${counts.pending}</a>
+  ${!env.CONSULT_MAIL?'<p>Cloudflare 발송 연결 대기 중입니다. 상담 내용은 저장됩니다.</p>':''}
   ${paused?'<p style="color:#ad3815">메일 발송 제한 적용 중 · '+new Date(pause+32400000).toISOString().slice(0,19).replace('T',' ')+' 이후 순차 발송합니다. 상담 내역은 정상 저장됩니다.</p>':''}
   ${!paused&&notice==='wait'?'<p>재발송은 30초 후 다시 시도해 주세요.</p>':notice==='sent'?'<p>재발송을 시도했습니다. 해당 건의 메일 상태를 확인하세요.</p>':''}
   ${rows||'<p>표시할 상담이 없습니다.</p>'}<footer>${page>1?'<a href="'+base+(page-1)+'">이전</a>':''}${page} 페이지 ${page*25<(pending?counts.pending:counts.total)?'<a href="'+base+(page+1)+'">다음</a>':''}</footer></main>`;
