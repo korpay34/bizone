@@ -44,25 +44,31 @@
   document.querySelectorAll('[data-open-inquiry]').forEach(link => link.addEventListener('click',event => {event.preventDefault();open()}));
   dialog.addEventListener('click',event => {if(event.target===dialog)close()});
   dialog.addEventListener('close',()=>{document.body.style.overflow=''});
+  let token;
+  form.addEventListener('input',()=>{token=null});
   form.addEventListener('submit',async event => {
     event.preventDefault();
     if(!form.reportValidity())return;
     submit.disabled=true;submit.textContent='전송 중…';status.textContent='';status.className='inquiry-status';
     try{
-      const response=await fetch('https://formsubmit.co/ajax/tndusdl0128@bizone.co.kr',{method:'POST',headers:{Accept:'application/json'},body:new FormData(form)});
+      const data=new FormData(form);
+      token ||= crypto.randomUUID();
+      data.set('token',token);
+      data.set('channel','메인');
+      data.set('consent',form.querySelector('input[type=checkbox]').checked?'yes':'no');
+      const response=await fetch('/api/consultations',{method:'POST',body:data});
       const result=await response.json().catch(()=>null);
-      if(!response.ok || !(result?.success===true || result?.success==='true')){
-        const reason=String(result?.message||'');
-        const code=/activat|confirm your email|verify your email/i.test(reason)?'인증 대기':
-          response.status===429?'요청 한도':!response.ok?'HTTP '+response.status:
-          !result?'응답 형식':/captcha/i.test(reason)?'자동입력 검사':'접수 거절';
-        throw Object.assign(new Error('Inquiry unconfirmed'),{inquiryCode:code});
+      if(!response.ok || !result?.ok || !Number.isSafeInteger(result.id)){
+        if(response.status===409)token=null;
+        throw Object.assign(new Error('Unconfirmed'),{inquiryCode:result?.error||'HTTP '+response.status});
       }
+      token=null;
       // Count only accepted inquiries; tracking failure must not turn a successful submission into an error.
-      try { window.wcs?.trans?.({type:'lead'}); } catch (trackingError) { console.warn('Naver lead tracking failed',trackingError); }
+      if(!result.duplicate)try { window.wcs?.trans?.({type:'lead'}); } catch (trackingError) { console.warn('Naver lead tracking failed',trackingError); }
       form.reset();district.replaceChildren(new Option('시·군·구 선택',''));district.disabled=true;
-      status.className='inquiry-status success';status.textContent='상담신청이 접수되었습니다. 담당자가 확인 후 연락드리겠습니다.';
+      status.className='inquiry-status success';status.textContent='상담신청이 접수되었습니다. (접수번호 #'+result.id+') 담당자가 확인 후 연락드리겠습니다.';
     }catch(error){status.className='inquiry-status error';status.textContent='상담 접수를 확인하지 못했습니다. ('+(error.inquiryCode||'연결 오류')+') 입력 내용은 창을 닫기 전에 복사해 주세요.'}
     finally{submit.disabled=false;submit.textContent='상담신청 →'}
   });
 })();
+
