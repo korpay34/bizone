@@ -4,10 +4,12 @@ const SESSION_MAX_AGE = 60 * 60 * 8;
 const LOGIN_WINDOW_SECONDS = 60 * 15;
 const MAX_LOGIN_FAILURES = 5;
 
-export default { async fetch(request, env) { try { return withNaverTracking(withChatbot(await route(request, env), request, env), request); } catch (error) { console.error(error); if(new URL(request.url).pathname.startsWith("/api/"))return json({error:"저장하지 못했습니다. 잠시 후 다시 시도해주세요."},500); return html(pageShell("오류",`<section class="resource-shell"><div class="admin-message"><h2>요청을 처리하지 못했습니다.</h2><p>잠시 후 다시 시도해주세요.</p><a href="/support/?tab=resources">자료실로 돌아가기</a></div></section>`),500); } } };
+export default { async fetch(request, env, ctx) { try { return withNaverTracking(withChatbot(await route(request, env, ctx), request, env), request); } catch (error) { console.error(error); if(new URL(request.url).pathname.startsWith("/api/"))return json({error:"저장하지 못했습니다. 잠시 후 다시 시도해주세요."},500); return html(pageShell("오류",`<section class="resource-shell"><div class="admin-message"><h2>요청을 처리하지 못했습니다.</h2><p>잠시 후 다시 시도해주세요.</p><a href="/support/?tab=resources">자료실로 돌아가기</a></div></section>`),500); } } };
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const url = new URL(request.url), path = url.pathname, method = request.method.toUpperCase();
+  if(path==="/api/consultations" && method==="POST")return receiveConsultation(request,env,ctx);
+  if(path==="/admin/consultations/" || path==="/admin/consultations")return consultationAdmin(request,env,url);
   if (path === "/support" || path === "/support/") return customerCenterPage(url,env);
   if (path === "/support/faq" || path === "/support/faq/") return faqPage(env);
   let inquiryMatch = path.match(/^\/support\/faq\/(\d+)\/?$/);
@@ -285,7 +287,7 @@ function validateNotice(form){const title=String(form.get("title")||"").trim(),a
 function isSafeFileUrl(value){if(value.startsWith("/downloads/")&&!value.startsWith("//"))return true;try{return new URL(value).protocol==="https:"}catch{return false}}
 
 function adminLoginPage(env, returnTo="/admin/", error="", status=200){
-  const safeReturn=["/admin/","/admin/notices/","/admin/inquiries/"].includes(returnTo)?returnTo:"/admin/",siteKey=String(env.TURNSTILE_SITE_KEY||"");
+  const safeReturn=["/admin/","/admin/notices/","/admin/inquiries/","/admin/consultations/"].includes(returnTo)?returnTo:"/admin/",siteKey=String(env.TURNSTILE_SITE_KEY||"");
   const setupError=!siteKey?"관리자 로그인 보안 설정이 아직 완료되지 않았습니다.":"";
   const body=`<main class="admin-login"><div class="admin-login-card"><span class="cc-brand admin-brand">BIZONE<span>주식회사 코페이플랫폼</span></span><p class="admin-label">ADMIN</p><h1>관리자 페이지</h1><p>관리자 아이디와 비밀번호를 입력해주세요.</p>${error||setupError?`<div class="login-error" role="alert">${escapeHtml(error||setupError)}</div>`:""}<form class="admin-login-form" method="post" action="/api/admin/login"><input type="hidden" name="return_to" value="${safeReturn}"><label>아이디<input name="username" required maxlength="80" autocomplete="username" autocapitalize="none"></label><label>비밀번호<input type="password" name="password" required maxlength="200" autocomplete="current-password"></label><label class="login-honeypot" aria-hidden="true">웹사이트<input name="website" tabindex="-1" autocomplete="off"></label>${siteKey?`<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-theme="light"></div>`:""}<button class="admin-primary" type="submit" ${siteKey?"":"disabled"}>로그인</button></form><a class="admin-back" href="/">← 홈페이지로 돌아가기</a></div></main>${siteKey?`<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`:""}`;
   return html(adminShell("관리자 로그인",body),status);
@@ -294,7 +296,7 @@ function adminLoginPage(env, returnTo="/admin/", error="", status=200){
 async function adminLogin(request,env){
   if(!sameOrigin(request))return json({error:"잘못된 요청입니다."},403);
   if(!env.ADMIN_USERNAME||!env.ADMIN_PASSWORD||!env.SESSION_SECRET||!env.TURNSTILE_SECRET_KEY||!env.TURNSTILE_SITE_KEY)return adminLoginPage(env,"/admin/","관리자 로그인 설정이 완료되지 않았습니다.",503);
-  const form=await request.formData(),requestedReturn=String(form.get("return_to")||""),returnTo=["/admin/","/admin/notices/","/admin/inquiries/"].includes(requestedReturn)?requestedReturn:"/admin/";
+  const form=await request.formData(),requestedReturn=String(form.get("return_to")||""),returnTo=["/admin/","/admin/notices/","/admin/inquiries/","/admin/consultations/"].includes(requestedReturn)?requestedReturn:"/admin/";
   const username=String(form.get("username")||""),password=String(form.get("password")||""),turnstileToken=String(form.get("cf-turnstile-response")||""),honeypot=String(form.get("website")||"");
   const ip=request.headers.get("CF-Connecting-IP")||"unknown",ipHash=await sha256Hex(`${ip}:${env.SESSION_SECRET}`),now=Math.floor(Date.now()/1000);
   const attempt=await env.DB.prepare("SELECT failures,window_started,blocked_until FROM admin_login_attempts WHERE ip_hash=?").bind(ipHash).first();
@@ -389,7 +391,7 @@ function header(){return `<div class="cc-header-inner"><a class="cc-brand" href=
 function footer(){return `<footer class="cc-footer"><div class="cc-footer-content"><div class="cc-footer-company"><strong>주식회사 코페이플랫폼</strong><p>사업자등록번호: 609-86-28978 <i></i> 대표: 채수철</p><p>주소: 서울특별시 성동구 성수일로 77, 서울숲IT밸리 505·506·507호</p><p>대표번호: 1833-3272</p><a class="cc-footer-privacy" href="/privacy/">개인정보 처리방침</a><p class="cc-footer-copy">Copyright © 2026 주식회사 코페이플랫폼. All Rights Reserved.</p></div><a class="cc-footer-resources" href="/support/?tab=resources">자료실</a></div></footer>`}
 
 function adminShell(title,body){return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BizOne Admin | ${title}</title><link rel="shortcut icon" href="https://www.bizone.co.kr/favicon.ico" type="image/x-icon">
-<link rel="icon" href="https://www.bizone.co.kr/favicon.png" type="image/png" sizes="256x256"><style>${adminStyles()}</style><link rel="stylesheet" href="/admin-renewal.css?v=1"><style>body{word-break:keep-all}h1,h2,h3{text-wrap:balance}p,a,button,label,th,td{text-wrap:pretty}.admin-inquiry-actions{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px;white-space:nowrap}.admin-inquiry-actions button{flex-shrink:0;white-space:nowrap}.admin-inquiry-original{padding:20px;background:#f5f8fc;border-radius:12px}.admin-inquiry-original span{color:#1477ec;font-size:12px;font-weight:800}.admin-inquiry-original h3{margin:7px 0 12px;font-size:20px}.admin-inquiry-original p{max-height:180px;margin:0;overflow:auto;color:#526079;white-space:pre-wrap;line-height:1.7}.admin-answer-state{padding:6px 9px;border-radius:999px;font-size:11px;font-weight:800}.admin-answer-state.done{color:#167047;background:#eaf8f0}.admin-answer-state.waiting{color:#0b62bd;background:#eaf4ff}#answer-status{min-height:20px;color:#c23c3c;text-align:right;font-size:13px}</style></head><body>${body}<script>const t=document.querySelector('.admin-tabs');if(t&&!t.querySelector('[href="/admin/inquiries/"]')){const a=document.createElement('a');a.href='/admin/inquiries/';a.textContent='문의글 관리';t.appendChild(a)}</script></body></html>`}
+<link rel="icon" href="https://www.bizone.co.kr/favicon.png" type="image/png" sizes="256x256"><style>${adminStyles()}</style><link rel="stylesheet" href="/admin-renewal.css?v=1"><style>body{word-break:keep-all}h1,h2,h3{text-wrap:balance}p,a,button,label,th,td{text-wrap:pretty}.admin-inquiry-actions{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px;white-space:nowrap}.admin-inquiry-actions button{flex-shrink:0;white-space:nowrap}.admin-inquiry-original{padding:20px;background:#f5f8fc;border-radius:12px}.admin-inquiry-original span{color:#1477ec;font-size:12px;font-weight:800}.admin-inquiry-original h3{margin:7px 0 12px;font-size:20px}.admin-inquiry-original p{max-height:180px;margin:0;overflow:auto;color:#526079;white-space:pre-wrap;line-height:1.7}.admin-answer-state{padding:6px 9px;border-radius:999px;font-size:11px;font-weight:800}.admin-answer-state.done{color:#167047;background:#eaf8f0}.admin-answer-state.waiting{color:#0b62bd;background:#eaf4ff}#answer-status{min-height:20px;color:#c23c3c;text-align:right;font-size:13px}</style></head><body>${body}<script>const t=document.querySelector('.admin-tabs');if(t&&!t.querySelector('[href="/admin/inquiries/"]')){const a=document.createElement('a');a.href='/admin/inquiries/';a.textContent='문의글 관리';t.appendChild(a)}if(t&&!t.querySelector('[href="/admin/consultations/"]')){const link=document.createElement('a');link.href='/admin/consultations/';link.textContent='상담신청 관리';t.appendChild(link)}</script></body></html>`}
 function adminStyles(){return `*{box-sizing:border-box}body{margin:0;color:#0a1d3f;background:#f4f7fb;font-family:Pretendard,"Noto Sans KR",Arial,sans-serif}button,input,textarea{font:inherit}.admin-login{min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 20% 20%,#e5f1ff,transparent 35%),#f5f8fc}.admin-login-card{width:min(100%,460px);padding:50px 44px;text-align:center;background:#fff;border:1px solid #e1e7ef;border-radius:26px;box-shadow:0 28px 80px rgba(8,36,79,.12)}.admin-login-card img{width:190px;height:60px;object-fit:contain}.admin-label{margin:24px 0 8px;color:#1477ec;font-size:11px;font-weight:900;letter-spacing:.16em}.admin-login h1{margin:0;font-size:34px}.admin-login p:not(.admin-label){color:#69778d;line-height:1.75}.admin-login-form{margin-top:24px;text-align:left}.admin-login-form label{display:block;margin-top:14px;color:#35435a;font-size:13px;font-weight:800}.admin-login-form input{width:100%;margin-top:7px;padding:13px 14px;border:1px solid #d9e1eb;border-radius:9px}.admin-login-form .cf-turnstile{display:flex;justify-content:center;margin-top:20px}.login-honeypot{position:absolute!important;left:-10000px!important}.login-error{margin-top:18px;padding:12px 14px;color:#a52a2a;background:#fff1f1;border-radius:9px;font-size:13px;line-height:1.5}.admin-primary{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 22px;color:#fff;background:#1477ec;border:0;border-radius:10px;font-weight:800;text-decoration:none;cursor:pointer}.admin-primary:disabled{opacity:.5;cursor:not-allowed}.admin-login .admin-primary{width:100%;margin-top:20px}.admin-back{display:block;margin-top:22px;color:#6c788b;font-size:13px;text-decoration:none}.admin-header{height:76px;padding:0 max(28px,calc((100% - 1200px)/2));display:flex;align-items:center;justify-content:space-between;background:#fff;border-bottom:1px solid #e0e7f0}.admin-header img{width:155px;height:48px;object-fit:contain}.admin-header div{display:flex;align-items:center;gap:18px;color:#708097;font-size:13px}.admin-header a{color:#0d65ce;text-decoration:none}.admin-header form{margin:0}.admin-logout{padding:0;border:0;color:#0d65ce;background:transparent;cursor:pointer}.admin-tabs{max-width:1200px;margin:28px auto 0;padding:0 28px;display:flex;gap:8px}.admin-tabs a{padding:11px 18px;color:#617087;background:#e9eef5;border-radius:9px;text-decoration:none;font-size:14px;font-weight:750}.admin-tabs a.active{color:#fff;background:#0a2e70}.admin-main{max-width:1200px;margin:auto;padding:36px 28px 64px}.admin-title{display:flex;align-items:end;justify-content:space-between;gap:30px;margin-bottom:28px}.admin-title .admin-label{margin:0 0 7px}.admin-title h1{margin:0;font-size:38px}.admin-title p:last-child{margin:10px 0 0;color:#728097}.admin-panel{overflow:auto;background:#fff;border:1px solid #e1e8f1;border-radius:18px}.admin-table{width:100%;border-collapse:collapse;min-width:760px}.admin-table th,.admin-table td{padding:17px 18px;text-align:left;border-bottom:1px solid #e8edf3;font-size:14px}.admin-table th{color:#627087;background:#f8fafc;font-size:12px}.admin-table td:last-child{width:145px}.admin-table button{padding:7px 10px;border:1px solid #d7e0ea;border-radius:7px;background:#fff;cursor:pointer}.admin-table .delete{color:#c74646}.admin-dialog{width:min(92vw,680px);max-height:92vh;padding:0;border:0;border-radius:22px;box-shadow:0 40px 110px rgba(3,24,59,.35)}.admin-dialog::backdrop{background:rgba(4,18,42,.64)}.admin-dialog form{padding:35px}.admin-dialog-head{display:flex;justify-content:space-between;align-items:start;margin-bottom:26px}.admin-dialog-head .admin-label{margin:0 0 7px}.admin-dialog-head h2{margin:0;font-size:29px}.admin-dialog-head>button{width:38px;height:38px;border:0;border-radius:50%;background:#eef2f7;font-size:24px}.admin-dialog label{display:block;margin-top:18px;color:#35435a;font-size:13px;font-weight:750}.admin-dialog label small{float:right;color:#8792a3}.admin-dialog input,.admin-dialog textarea{width:100%;margin-top:7px;padding:13px 14px;border:1px solid #d9e1eb;border-radius:9px}.admin-dialog textarea{min-height:190px;resize:vertical}.admin-dialog label>span{display:block;margin-top:8px;color:#1477ec}.admin-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:28px}.admin-secondary{min-height:48px;padding:0 22px;border:1px solid #d6deea;border-radius:10px;background:#fff}#editor-status,#notice-status{min-height:20px;color:#c23c3c;text-align:right;font-size:13px}.admin-message{padding:80px 20px;text-align:center}.admin-message a{color:#1477ec}@media(max-width:650px){.admin-login-card{padding:42px 24px}.admin-header{padding:0 18px}.admin-header span{display:none}.admin-tabs{padding:0 16px}.admin-main{padding:36px 16px}.admin-title{align-items:start;flex-direction:column}.admin-dialog form{padding:25px}}`}
 function adminScript(){return `const items=window.__RESOURCES__,list=document.querySelector('#admin-list'),dialog=document.querySelector('#editor'),form=document.querySelector('#editor-form'),status=document.querySelector('#editor-status'),currentFile=document.querySelector('#current-file');function esc(v){return String(v??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]))}function render(){list.innerHTML=items.length?items.map(x=>\`<tr><td>\${x.id}</td><td>\${esc(x.title)}</td><td>\${x.file_name?esc(x.file_name):'—'}</td><td>\${String(x.created_at).slice(0,10)}</td><td><button data-edit="\${x.id}">수정</button> <button class="delete" data-delete="\${x.id}">삭제</button></td></tr>\`).join(''):'<tr><td colspan="5" style="padding:70px;text-align:center;color:#8490a2">등록된 자료가 없습니다.</td></tr>'}function openEditor(item){form.reset();form.elements.namedItem('id').value=item?.id||'';form.title.value=item?.title||'';form.author.value=item?.author||'고객지원팀';form.content.value=item?.content||'';currentFile.textContent=item?.file_name?'현재 첨부: '+item.file_name:'';document.querySelector('#remove-file-label').hidden=!item?.file_name;document.querySelector('#remove-file-label').style.display=item?.file_name?'block':'none';currentFile.dataset.original=currentFile.textContent;document.querySelector('#editor-title').textContent=item?'자료 수정':'새 자료 등록';status.textContent='';dialog.showModal()}form.elements.attachment.onchange=()=>{const file=form.elements.attachment.files[0];if(file&&file.size>10*1024*1024){status.textContent='첨부파일은 최대 10MB까지 등록할 수 있습니다.';form.elements.attachment.value='';currentFile.textContent=currentFile.dataset.original;return}status.textContent='';if(file){currentFile.textContent='선택한 파일: '+file.name+' ('+(file.size/1024/1024).toFixed(2)+' MB)';form.elements.remove_file.checked=false}else{currentFile.textContent=currentFile.dataset.original}};form.elements.remove_file.onchange=()=>{if(form.elements.remove_file.checked){form.elements.attachment.value='';currentFile.textContent='기존 첨부파일이 삭제됩니다.'}else{currentFile.textContent=currentFile.dataset.original}};document.querySelector('#new-post').onclick=()=>openEditor();document.querySelector('#editor-close').onclick=()=>dialog.close();document.querySelector('#editor-cancel').onclick=()=>dialog.close();list.onclick=async e=>{const edit=e.target.dataset.edit;if(edit)openEditor(items.find(x=>String(x.id)===edit));const del=e.target.dataset.delete;if(del&&confirm('이 자료를 삭제할까요?')){const r=await fetch('/api/admin/resources/'+del,{method:'DELETE'}),d=await r.json();if(!r.ok)return alert(d.error);location.reload()}};form.onsubmit=async e=>{e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;status.textContent='저장 중입니다...';const id=form.elements.namedItem('id').value;try{const r=await fetch(id?'/api/admin/resources/'+id:'/api/admin/resources',{method:'POST',body:new FormData(form)}),d=await r.json();if(!r.ok)throw new Error(d.error||'저장하지 못했습니다.');location.reload()}catch(err){status.textContent=err.message;button.disabled=false}};render();`}
 function noticeAdminScript(){return `const items=window.__NOTICES__,list=document.querySelector('#notice-list'),dialog=document.querySelector('#notice-editor'),form=document.querySelector('#notice-form'),status=document.querySelector('#notice-status');function esc(v){return String(v??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]))}function render(){list.innerHTML=items.length?items.map(x=>\`<tr><td>\${x.id}</td><td>\${esc(x.title)}</td><td>\${esc(x.author)}</td><td>\${String(x.created_at).slice(0,10)}</td><td><button data-edit="\${x.id}">수정</button> <button class="delete" data-delete="\${x.id}">삭제</button></td></tr>\`).join(''):'<tr><td colspan="5" style="padding:70px;text-align:center;color:#8490a2">등록된 공지사항이 없습니다.</td></tr>'}function openEditor(item){form.reset();form.elements.namedItem('id').value=item?.id||'';form.title.value=item?.title||'';form.author.value=item?.author||'고객지원팀';form.content.value=item?.content||'';document.querySelector('#notice-editor-title').textContent=item?'공지 수정':'새 공지 등록';status.textContent='';dialog.showModal()}document.querySelector('#new-notice').onclick=()=>openEditor();document.querySelector('#notice-close').onclick=()=>dialog.close();document.querySelector('#notice-cancel').onclick=()=>dialog.close();list.onclick=async e=>{const edit=e.target.dataset.edit;if(edit)openEditor(items.find(x=>String(x.id)===edit));const del=e.target.dataset.delete;if(del&&confirm('이 공지사항을 삭제할까요?')){const r=await fetch('/api/admin/notices/'+del,{method:'DELETE'}),d=await r.json();if(!r.ok)return alert(d.error);location.reload()}};form.onsubmit=async e=>{e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;status.textContent='저장 중입니다...';const id=form.elements.namedItem('id').value;try{const r=await fetch(id?'/api/admin/notices/'+id:'/api/admin/notices',{method:'POST',body:new FormData(form)}),d=await r.json();if(!r.ok)throw new Error(d.error||'저장하지 못했습니다.');location.reload()}catch(err){status.textContent=err.message;button.disabled=false}};render();`}
@@ -398,3 +400,109 @@ function inquiryAdminScript(){return `const items=window.__INQUIRIES__,list=docu
 
 function escapeHtml(value){return String(value??"").replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])} function formatDate(value){return String(value||"").slice(0,10).replaceAll("-",".")} function formatDateTime(value){const raw=String(value||"");return{date:raw.slice(0,10),time:raw.slice(11,19)||"00:00:00"}} function formatBytes(value){const n=Number(value||0);return n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:`${(n/1048576).toFixed(1)} MB`} function mime(path){const ext=path.split(".").pop().toLowerCase();return({html:"text/html; charset=utf-8",css:"text/css; charset=utf-8",js:"text/javascript; charset=utf-8",svg:"image/svg+xml",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",pdf:"application/pdf",zip:"application/zip",doc:"application/msword",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xls:"application/vnd.ms-excel",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",ppt:"application/vnd.ms-powerpoint",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation"})[ext]||"application/octet-stream"} function html(body,status=200){return new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","content-security-policy":`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'${body.includes("/customer-center.css")?" https://fonts.googleapis.com":""}; font-src 'self'${body.includes("/customer-center.css")?" https://fonts.gstatic.com":""}; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com${body.includes("/support-consultation.js")?" https://formsubmit.co":""}; form-action 'self'; frame-ancestors 'self'; base-uri 'self'`}})} function json(body,status=200){return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}})}
 
+
+
+const consultationFields = ['문의유형','상호','성명','연락처','업종','시도','시군구','상담내용'];
+async function prepareConsultations(db){
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bizone_consultations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE NOT NULL,
+    created TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
+    channel TEXT NOT NULL, payload TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+    mail TEXT NOT NULL DEFAULT '발송 대기', attempted INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0)`).run();
+}
+async function receiveConsultation(request,env,ctx){
+  if(!sameOrigin(request)) return json({error:'사이트에서 다시 신청해 주세요.'},403);
+  if(Number(request.headers.get('content-length'))>32768)return json({error:'입력 용량 초과'},413);
+  const f=await request.formData(),token=String(f.get('token')||''),channel=f.get('channel');
+  if(f.get('_honey')||f.get('consent')!=='yes'||!['메인','고객지원'].includes(channel)||!/^([a-f0-9]{8}-[a-f0-9-]{27})$/.test(token))
+    return json({error:'입력값과 개인정보 동의를 확인해 주세요.'},400);
+  const fields={};
+  for(const key of consultationFields){
+    const v=String(f.get(key)||'').trim();
+    if(!v||v.length>(key==='상담내용'?1000:160))return json({error:key+' 항목을 확인해 주세요.'},400);
+    fields[key]=v;
+  }
+  if(!/^[0-9+() -]{8,20}$/.test(fields.연락처))return json({error:'연락처를 확인해 주세요.'},400);
+  const db=env.DB,payload=JSON.stringify(fields);
+  await prepareConsultations(db);
+  const row=await db.prepare('INSERT INTO bizone_consultations(token,channel,payload) VALUES(?,?,?) ON CONFLICT(token) DO NOTHING RETURNING id').bind(token,channel,payload).first();
+  if(!row){
+    const saved=await db.prepare('SELECT id FROM bizone_consultations WHERE token=? AND payload=? AND channel=?').bind(token,payload,channel).first();
+    return saved?json({ok:true,id:saved.id,duplicate:true}):json({error:'접수번호가 중복되었습니다. 다시 시도해 주세요.'},409);
+  }
+  const task=sendConsultation(db,row.id).catch(()=>console.error('Consultation mail status unavailable',row.id));
+  if(ctx?.waitUntil)ctx.waitUntil(task);else await task;
+  return json({ok:true,id:row.id});
+}
+async function sendConsultation(db,id){
+  const now=Date.now();
+  const item=await db.prepare("UPDATE bizone_consultations SET mail='발송 중',attempted=?,attempts=attempts+1 WHERE id=? AND attempted<? RETURNING payload,channel,attempts").bind(now,id,now-30000).first();
+  if(!item)return false;
+  const origin='https://www.bizone.co.kr';
+  const data=new FormData();
+  data.set('_subject','[BIZONE] 홈페이지 상담신청 #'+id);
+  data.set('_template','table');
+  data.set('접수경로',item.channel);
+  for(const [key,value] of Object.entries(JSON.parse(item.payload)))data.set(key,value);
+  let state='응답 미확인';
+  try{
+    const response=await fetch('https://formsubmit.co/ajax/tndusdl0128@bizone.co.kr',{
+      method:'POST',headers:{Accept:'application/json',Origin:origin,Referer:origin+'/'},
+      body:data,signal:AbortSignal.timeout(12000),redirect:'manual'
+    });
+    const result=await response.json().catch(()=>null);
+    if(response.ok && [true,'true'].includes(result?.success))state='발송 요청 승인';
+    else if(/activat|confirm your email|verify your email/i.test(result?.message||''))state='인증 필요';
+    else state='요청 실패 (HTTP '+response.status+')';
+  }catch{}
+  await db.prepare('UPDATE bizone_consultations SET mail=? WHERE id=? AND attempts=?').bind(state,id,item.attempts).run();
+  return true;
+}
+async function consultationAdmin(request,env,url){
+  const db=env.DB;
+  if(request.method==='POST'){
+    const denied=await requireAdmin(request,env);if(denied)return denied;
+    const form=await request.formData(),id=Number(form.get('id')),action=form.get('action');
+    if(!Number.isSafeInteger(id)||id<1)return json({error:'잘못된 번호'},400);
+    await prepareConsultations(db);
+    if(action==='resend'){
+      url.searchParams.set('notice',await sendConsultation(db,id)?'sent':'wait');
+    }else if(action==='done'||action==='open'){
+      await db.prepare('UPDATE bizone_consultations SET done=? WHERE id=?').bind(action==='done'?1:0,id).run();
+    }else if(action==='delete'){
+      await db.prepare('DELETE FROM bizone_consultations WHERE id=? AND done=1').bind(id).run();
+    }else return json({error:'잘못된 요청'},400);
+    return Response.redirect(url.href,303);
+  }
+  const user=await getAdminSession(request,env);
+  if(!user)return adminLoginPage(env,'/admin/consultations/');
+  await prepareConsultations(db);
+  const page=Math.max(1,Math.min(100000,parseInt(url.searchParams.get('page'))||1));
+  const pending=url.searchParams.get('pending')==='1', base='?pending='+Number(pending)+'&page=';
+  const counts=await db.prepare('SELECT count(*) total,count(*)-coalesce(sum(done),0) pending FROM bizone_consultations').first();
+  const {results}=await db.prepare('SELECT * FROM bizone_consultations '+(pending?'WHERE done=0 ':'')+'ORDER BY id DESC LIMIT 25 OFFSET ?').bind((page-1)*25).all();
+  const rows=results.map(row=>{
+    const v=JSON.parse(row.payload),e=escapeHtml;
+    const mail=row.mail==='발송 중'&&Date.now()-row.attempted>30000?'응답 미확인':row.mail;
+    return `<article class="lead"><div><b class="${row.done?'closed':'new'}">${row.done?'처리완료':'미확인'}</b> #${row.id} · ${row.created} · ${e(row.channel)} · ${e(v.문의유형)}</div>
+      <h2>${e(v.상호)} · ${e(v.성명)} · ${e(v.연락처)}</h2>
+      <div>${e(v.시도)} ${e(v.시군구)} · ${e(v.업종)}</div><p>${e(v.상담내용)}</p>
+      <form method="post" action="${base}${page}"><input type="hidden" name="id" value="${row.id}">
+      <span class="${mail==='발송 요청 승인'?'closed':'warn'}">메일 ${e(mail)} · ${row.attempts}회</span>
+      <button name="action" value="resend" onclick="return confirm('메일을 다시 발송할까요?')">메일 재발송</button>
+      <button class="primary" name="action" value="${row.done?'open':'done'}">${row.done?'미확인으로 변경':'처리완료'}</button>
+      ${row.done?'<button name="action" value="delete" onclick="return confirm(\'이 상담 기록을 영구 삭제할까요?\')">삭제</button>':''}</form></article>`;
+  }).join('');
+  const notice=url.searchParams.get('notice');
+  const body=`<header class="admin-header"><a href="/"><span class="cc-brand admin-brand">BIZONE<span>주식회사 코페이플랫폼</span></span></a><div><span>${escapeHtml(user.username)}</span><form method="post" action="/api/admin/logout"><button class="admin-logout" type="submit">로그아웃</button></form></div></header><nav class="admin-tabs"><a href="/admin/">자료실 관리</a><a href="/admin/notices/">공지사항 관리</a><a href="/admin/inquiries/">문의글 관리</a><a class="active" href="/admin/consultations/">상담신청 관리</a></nav><main class="admin-main leads"><style>
+  .admin-tabs{flex-wrap:wrap}.leads{line-height:1.6}.lead{background:white;border:1px solid #dde5ef;border-radius:16px;padding:22px;margin:16px 0;overflow-wrap:anywhere;color:#516079}
+  .lead h2{font-size:18px;color:#122944;margin:10px 0 2px}.lead p{white-space:pre-wrap;background:#f5f8fc;padding:14px;color:#263750;border-radius:8px}
+  .lead form,.leads footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.lead span{margin-right:auto}.lead button,.leads a{display:inline-block;border:1px solid #d9e2ee;border-radius:8px;padding:8px 12px;background:white;color:#193650;cursor:pointer}
+  .leads .primary{background:#135acb;color:white}.lead .new{color:#135acb}.lead .closed{color:#17714e}.lead .warn{color:#b33118}</style>
+  <h1>상담신청 관리</h1><p>한국시간 기준 · 발송 요청 승인은 메일 서비스가 요청을 받은 상태입니다. 실제 수신 여부는 메일함에서 확인하세요.</p>
+  <a href="?" class="${pending?'':'primary'}">전체 ${counts.total}</a> <a href="?pending=1" class="${pending?'primary':''}">미확인 ${counts.pending}</a>
+  ${notice==='wait'?'<p>재발송은 30초 후 다시 시도해 주세요.</p>':notice==='sent'?'<p>재발송을 시도했습니다. 해당 건의 메일 상태를 확인하세요.</p>':''}
+  ${rows||'<p>표시할 상담이 없습니다.</p>'}<footer>${page>1?'<a href="'+base+(page-1)+'">이전</a>':''}${page} 페이지 ${page*25<(pending?counts.pending:counts.total)?'<a href="'+base+(page+1)+'">다음</a>':''}</footer></main>`;
+  return html(adminShell('상담신청 관리',body));
+}
